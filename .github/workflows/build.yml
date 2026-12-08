@@ -61,7 +61,7 @@ jobs:
 
   build-ios:
     name: Build iOS (.ipa unsigned)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:
