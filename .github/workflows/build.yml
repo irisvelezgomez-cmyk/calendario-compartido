@@ -82,14 +82,26 @@ jobs:
       - name: Expo prebuild (iOS)
         run: npx expo prebuild --platform ios --clean --no-install
 
-      - name: Install CocoaPods
+      - name: Install CocoaPods and disable Pod bundle signing
         run: |
           cd ios
           pod install --repo-update
+          ruby -e '
+            require "xcodeproj"
+            proj = Xcodeproj::Project.open("Pods/Pods.xcodeproj")
+            proj.targets.each do |t|
+              t.build_configurations.each do |c|
+                c.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
+                c.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
+                c.build_settings["EXPANDED_CODE_SIGN_IDENTITY"] = ""
+              end
+            end
+            proj.save
+          '
 
       - name: Build unsigned Release .app with xcodebuild
         run: |
-          set -euo pipefail
+          set -eo pipefail
           WORKSPACE=$(ls -d ios/*.xcworkspace | head -n 1)
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
           echo "Compiling workspace=${WORKSPACE} scheme=${SCHEME}"
@@ -107,7 +119,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_STYLE=Manual \
             DEVELOPMENT_TEAM="" \
-            build
+            build | tee xcodebuild.log || (grep -E "error:|BUILD FAILED" xcodebuild.log | tail -n 30 && exit 1)
 
       - name: Package Payload into CalendarioCompartido.ipa
         run: |
