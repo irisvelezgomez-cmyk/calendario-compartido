@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native prebuild folders (generated in CI / locally by expo prebuild)
+/android
+/ios
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# macOS / Windows / IDE
+.DS_Store
+Thumbs.db
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.apk
+*.ipa
+*.aab
+
+# Logs
+npm-debug.*
+yarn-debug.*
+yarn-error.*
