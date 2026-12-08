@@ -99,6 +99,15 @@ jobs:
             proj.save
           '
 
+      - name: Resolve Swift Package Dependencies
+        run: |
+          WORKSPACE=$(ls -d ios/*.xcworkspace | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          xcodebuild -resolvePackageDependencies \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -derivedDataPath ios/build || true
+
       - name: Build unsigned Release .app with xcodebuild
         run: |
           set -eo pipefail
@@ -114,12 +123,14 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath ios/build \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_STYLE=Manual \
             DEVELOPMENT_TEAM="" \
-            build | tee xcodebuild.log || (grep -E "error:|BUILD FAILED" xcodebuild.log | tail -n 30 && exit 1)
+            build | tee xcodebuild.log || (grep -A 5 -E "error:|BUILD FAILED" xcodebuild.log | tail -n 35 && exit 1)
 
       - name: Package Payload into CalendarioCompartido.ipa
         run: |
