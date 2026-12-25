@@ -6,22 +6,31 @@ import type { CalendarEvent } from '@/types/calendar';
 
 export const DEFAULT_CHANNEL_ID = 'default';
 const REMINDERS_STORAGE_KEY = '@calendario_compartido/event_reminders_v1';
-const MAX_SCHEDULED_REMINDERS = 50; // Margen seguro bajo el límite de 64 notificaciones locales en iOS
+const MAX_SCHEDULED_NOTIFICATIONS = 50; // Margen seguro bajo el límite de 64 notificaciones locales en iOS
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const MIN_FUTURE_OFFSET_MS = 5 * 1000;
 const MAX_TIMEOUT_MS = 2_147_483_647; // Límite de 32 bits para setTimeout (~24,8 días)
 
+type ReminderKind = 'start' | 'before' | 'all_day';
+
+interface ScheduledItem {
+  kind: ReminderKind;
+  date: Date;
+  title: string;
+  body: string;
+}
+
 interface ReminderRecord {
-  notificationId: string;
+  notificationIds: string[];
   signature: string;
 }
 
 type ReminderMap = Record<string, ReminderRecord>;
 
 interface WebReminderRecord {
-  timerId: ReturnType<typeof setTimeout>;
+  timerIds: Array<ReturnType<typeof setTimeout>>;
   signature: string;
-  notificationId: string;
+  notificationIds: string[];
 }
 
 // Configura la presentación en primer plano (banner/alerta, lista, sonido y prioridad alta) en móvil
@@ -101,7 +110,7 @@ async function ensureAndroidChannel(): Promise<void> {
   if (Platform.OS !== 'android') return;
   await Notifications.setNotificationChannelAsync(DEFAULT_CHANNEL_ID, {
     name: 'Recordatorios y avisos',
-    importance: Notifications.AndroidImportance.HIGH,
+    importance: Notifications.AndroidImportance.MAX,
     vibrationPattern: [0, 250, 250, 250],
     lightColor: '#6D4C41',
     sound: 'default',
@@ -131,7 +140,9 @@ function isWebNotificationSupported(): boolean {
 }
 
 function buildEventSignature(event: CalendarEvent): string {
+  // Prefijo v2 para reprogramar automáticamente eventos antiguos con la hora exacta de inicio
   return [
+    'v2',
     event.title.trim(),
     event.event_date,
     event.is_all_day ? '1' : '0',
@@ -140,21 +151,12 @@ function buildEventSignature(event: CalendarEvent): string {
   ].join('|');
 }
 
-function buildReminderBody(event: CalendarEvent): string {
-  const notes = event.notes?.trim();
-  const hasTime =
-    !event.is_all_day &&
-    Boolean(event.start_time) &&
-    isValidTimeHHMM(event.start_time ?? '');
-  return hasTime
-    ? `Empieza en 1 hora (${event.start_time})${notes ? ` · ${notes}` : ''}`
-    : `Hoy tienes "${event.title}"${notes ? ` · ${notes}` : ''}`;
-}
-
 function clearWebReminder(eventId: string): void {
   const existing = webReminders.get(eventId);
   if (existing) {
-    clearTimeout(existing.timerId);
+    for (const timerId of existing.timerIds) {
+      clearTimeout(timerId);
+    }
     webReminders.delete(eventId);
   }
 }
@@ -162,13 +164,13 @@ function clearWebReminder(eventId: string): void {
 function scheduleLongTimeout(
   targetMs: number,
   onFire: () => void,
-  onTimerUpdate: (nextId: ReturnType<typeof setTimeout>) => void
+  onTimerUpdate: (oldId: ReturnType<typeof setTimeout>, nextId: ReturnType<typeof setTimeout>) => void
 ): ReturnType<typeof setTimeout> {
   const delay = Math.max(0, targetMs - Date.now());
   if (delay > MAX_TIMEOUT_MS) {
     const id = setTimeout(() => {
       const nextId = scheduleLongTimeout(targetMs, onFire, onTimerUpdate);
-      onTimerUpdate(nextId);
+      onTimerUpdate(id, nextId);
     }, MAX_TIMEOUT_MS);
     return id;
   }
@@ -224,19 +226,33 @@ async function loadReminderMap(): Promise<ReminderMap> {
 
     for (const [eventId, value] of Object.entries(parsed)) {
       if (typeof value === 'string' && value.length > 0) {
-        // Retrocompatibilidad si en almacenamiento hubiera un identificador simple
-        normalized[eventId] = { notificationId: value, signature: '' };
-      } else if (
-        value &&
-        typeof value === 'object' &&
-        'notificationId' in value &&
-        typeof (value as { notificationId: unknown }).notificationId === 'string'
-      ) {
-        const record = value as Partial<ReminderRecord>;
-        normalized[eventId] = {
-          notificationId: record.notificationId as string,
-          signature: typeof record.signature === 'string' ? record.signature : '',
+        // Retrocompatibilidad con identificador simple
+        normalized[eventId] = { notificationIds: [value], signature: '' };
+      } else if (value && typeof value === 'object') {
+        const record = value as {
+          notificationIds?: unknown;
+          notificationId?: unknown;
+          signature?: unknown;
         };
+        const ids: string[] = [];
+
+        if (Array.isArray(record.notificationIds)) {
+          for (const item of record.notificationIds) {
+            if (typeof item === 'string' && item.length > 0) {
+              ids.push(item);
+            }
+          }
+        } else if (typeof record.notificationId === 'string' && record.notificationId.length > 0) {
+          // Retrocompatibilidad con { notificationId, signature }
+          ids.push(record.notificationId);
+        }
+
+        if (ids.length > 0) {
+          normalized[eventId] = {
+            notificationIds: ids,
+            signature: typeof record.signature === 'string' ? record.signature : '',
+          };
+        }
       }
     }
 
@@ -270,16 +286,22 @@ async function hasGrantedPermissions(): Promise<boolean> {
 }
 
 /**
- * Calcula la fecha local del recordatorio:
- * - Si el evento tiene hora válida y no es todo el día: 1 hora antes del inicio.
- * - En caso contrario (todo el día o sin hora): a las 09:00 del día del evento.
- * Devuelve null si la fecha resultante ya pasó o no es válida.
+ * Construye la lista de notificaciones locales futuras para un evento:
+ * - Si tiene hora válida y no es todo el día:
+ *   1) Aviso exacto a la hora de inicio.
+ *   2) Recordatorio 1 hora antes (solo si todavía está en el futuro).
+ * - Si es todo el día o no tiene hora:
+ *   1) Recordatorio a las 09:00 del día del evento.
  */
-export function computeReminderDate(event: CalendarEvent): Date | null {
+function buildScheduledItems(event: CalendarEvent): ScheduledItem[] {
   const parsed = parseISODate(event.event_date);
-  if (!parsed) return null;
+  if (!parsed) return [];
 
-  let reminderDate: Date;
+  const nowThreshold = Date.now() + MIN_FUTURE_OFFSET_MS;
+  const notes = event.notes?.trim();
+  const title = event.title.trim();
+  const items: ScheduledItem[] = [];
+
   if (!event.is_all_day && event.start_time && isValidTimeHHMM(event.start_time)) {
     const [hours, minutes] = event.start_time.split(':').map(Number);
     const eventStart = new Date(
@@ -291,20 +313,53 @@ export function computeReminderDate(event: CalendarEvent): Date | null {
       0,
       0
     );
-    reminderDate = new Date(eventStart.getTime() - ONE_HOUR_MS);
+
+    if (eventStart.getTime() > nowThreshold) {
+      items.push({
+        kind: 'start',
+        date: eventStart,
+        title,
+        body: `Empieza ahora (${event.start_time})${notes ? ` · ${notes}` : ''}`,
+      });
+    }
+
+    const oneHourBefore = new Date(eventStart.getTime() - ONE_HOUR_MS);
+    if (oneHourBefore.getTime() > nowThreshold) {
+      items.push({
+        kind: 'before',
+        date: oneHourBefore,
+        title: `Recordatorio: ${title}`,
+        body: `Empieza en 1 hora (${event.start_time})${notes ? ` · ${notes}` : ''}`,
+      });
+    }
   } else {
-    reminderDate = new Date(parsed.year, parsed.month, parsed.day, 9, 0, 0, 0);
+    const morningReminder = new Date(parsed.year, parsed.month, parsed.day, 9, 0, 0, 0);
+    if (morningReminder.getTime() > nowThreshold) {
+      items.push({
+        kind: 'all_day',
+        date: morningReminder,
+        title: `Recordatorio: ${title}`,
+        body: `Hoy tienes "${title}"${notes ? ` · ${notes}` : ''}`,
+      });
+    }
   }
 
-  if (reminderDate.getTime() <= Date.now() + MIN_FUTURE_OFFSET_MS) {
-    return null;
-  }
-
-  return reminderDate;
+  return items;
 }
 
 /**
- * Inicializa el canal de Android (importancia alta) y solicita permisos en
+ * Devuelve la próxima fecha local futura programable para el evento
+ * (hora de inicio si tiene hora, o 09:00 si es todo el día), o null si ya pasó.
+ */
+export function computeReminderDate(event: CalendarEvent): Date | null {
+  const items = buildScheduledItems(event);
+  if (items.length === 0) return null;
+  items.sort((a, b) => a.date.getTime() - b.date.getTime());
+  return items[0].date;
+}
+
+/**
+ * Inicializa el canal de Android (importancia máxima) y solicita permisos en
  * iOS/Android/PC(Web/Electron) de forma segura, sin lanzar errores si el usuario
  * los deniega. No solicita tokens APNs ni Expo Push Tokens.
  */
@@ -368,44 +423,54 @@ function scheduleWebReminder(event: CalendarEvent): string | null {
   if (!isWebNotificationSupported()) return null;
   if (window.Notification.permission !== 'granted') return null;
 
-  const reminderDate = computeReminderDate(event);
-  if (!reminderDate) return null;
+  const items = buildScheduledItems(event);
+  if (items.length === 0) return null;
 
   const signature = buildEventSignature(event);
-  const notificationId = `web-reminder:${event.id}`;
-  const title = `Recordatorio: ${event.title}`;
-  const body = buildReminderBody(event);
+  const timerIds: Array<ReturnType<typeof setTimeout>> = [];
+  const notificationIds: string[] = [];
 
-  const timerId = scheduleLongTimeout(
-    reminderDate.getTime(),
-    () => {
-      webReminders.delete(event.id);
-      showWebNotification(title, body, {
-        eventId: event.id,
-        eventDate: event.event_date,
-        type: 'reminder',
-      });
-    },
-    (nextId) => {
-      const current = webReminders.get(event.id);
-      if (current && current.signature === signature) {
-        current.timerId = nextId;
+  for (const item of items) {
+    const notificationId = `web-reminder:${event.id}:${item.kind}`;
+    notificationIds.push(notificationId);
+
+    const timerId = scheduleLongTimeout(
+      item.date.getTime(),
+      () => {
+        showWebNotification(item.title, item.body, {
+          eventId: event.id,
+          eventDate: event.event_date,
+          type: `reminder_${item.kind}`,
+        });
+      },
+      (oldId, nextId) => {
+        const current = webReminders.get(event.id);
+        if (current && current.signature === signature) {
+          const idx = current.timerIds.indexOf(oldId);
+          if (idx >= 0) {
+            current.timerIds[idx] = nextId;
+          }
+        }
       }
-    }
-  );
+    );
 
-  webReminders.set(event.id, { timerId, signature, notificationId });
-  return notificationId;
+    timerIds.push(timerId);
+  }
+
+  webReminders.set(event.id, { timerIds, signature, notificationIds });
+  return notificationIds[0] ?? null;
 }
 
 async function cancelReminderInternal(eventId: string, map: ReminderMap): Promise<boolean> {
   const entry = map[eventId];
   if (!entry) return false;
 
-  try {
-    await Notifications.cancelScheduledNotificationAsync(entry.notificationId);
-  } catch {
-    // La notificación ya pudo haberse disparado o cancelado previamente
+  for (const notificationId of entry.notificationIds) {
+    try {
+      await Notifications.cancelScheduledNotificationAsync(notificationId);
+    } catch {
+      // La notificación ya pudo haberse disparado o cancelado previamente
+    }
   }
 
   delete map[eventId];
@@ -418,50 +483,63 @@ async function scheduleReminderInternal(
 ): Promise<{ notificationId: string | null; dirty: boolean }> {
   let dirty = await cancelReminderInternal(event.id, map);
 
-  const granted = await hasGrantedPermissions();
+  await ensureAndroidChannel().catch(() => {});
+
+  let granted = await hasGrantedPermissions();
+  if (!granted) {
+    granted = await initNotifications();
+  }
   if (!granted) {
     return { notificationId: null, dirty };
   }
 
-  const reminderDate = computeReminderDate(event);
-  if (!reminderDate) {
+  const items = buildScheduledItems(event);
+  if (items.length === 0) {
     return { notificationId: null, dirty };
   }
 
-  const body = buildReminderBody(event);
+  const scheduledIds: string[] = [];
 
-  try {
-    const notificationId = await Notifications.scheduleNotificationAsync({
-      content: {
-        title: `Recordatorio: ${event.title}`,
-        body,
-        sound: 'default',
-        data: {
-          eventId: event.id,
-          eventDate: event.event_date,
-          type: 'reminder',
+  for (const item of items) {
+    try {
+      const notificationId = await Notifications.scheduleNotificationAsync({
+        content: {
+          title: item.title,
+          body: item.body,
+          sound: 'default',
+          data: {
+            eventId: event.id,
+            eventDate: event.event_date,
+            type: `reminder_${item.kind}`,
+          },
         },
-      },
-      trigger: {
-        type: Notifications.SchedulableTriggerInputTypes.DATE,
-        date: reminderDate,
-        ...(Platform.OS === 'android' ? { channelId: DEFAULT_CHANNEL_ID } : {}),
-      },
-    });
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: item.date,
+          ...(Platform.OS === 'android' ? { channelId: DEFAULT_CHANNEL_ID } : {}),
+        },
+      });
+      scheduledIds.push(notificationId);
+    } catch (err) {
+      lastNotificationError = err instanceof Error ? err.message : String(err);
+    }
+  }
 
+  if (scheduledIds.length > 0) {
     map[event.id] = {
-      notificationId,
+      notificationIds: scheduledIds,
       signature: buildEventSignature(event),
     };
-    return { notificationId, dirty: true };
-  } catch {
-    return { notificationId: null, dirty };
+    return { notificationId: scheduledIds[0], dirty: true };
   }
+
+  return { notificationId: null, dirty };
 }
 
 /**
- * Programa un recordatorio local para un evento y guarda su identificador
- * para poder cancelarlo si se edita o elimina.
+ * Programa las notificaciones locales para un evento (hora exacta de inicio y
+ * recordatorio 1h antes si aplica, o 09:00 si es todo el día). Cancela primero
+ * cualquier aviso previo del mismo evento para evitar duplicados al editar.
  */
 export async function scheduleEventReminder(event: CalendarEvent): Promise<string | null> {
   if (initInFlight) {
@@ -483,7 +561,7 @@ export async function scheduleEventReminder(event: CalendarEvent): Promise<strin
 }
 
 /**
- * Cancela el recordatorio local asociado a un evento (si existe).
+ * Cancela todas las notificaciones locales asociadas a un evento (si existen).
  */
 export async function cancelEventReminder(eventId: string): Promise<void> {
   if (!eventId) return;
@@ -533,13 +611,30 @@ export async function syncEventReminders(events: CalendarEvent[]): Promise<void>
     await initInFlight;
   }
 
-  const upcoming = events
-    .map((event) => ({ event, reminderDate: computeReminderDate(event) }))
-    .filter((item): item is { event: CalendarEvent; reminderDate: Date } => item.reminderDate !== null)
-    .sort((a, b) => a.reminderDate.getTime() - b.reminderDate.getTime())
-    .slice(0, MAX_SCHEDULED_REMINDERS);
+  const withItems = events
+    .map((event) => {
+      const items = buildScheduledItems(event);
+      const nextDate = items.length > 0
+        ? Math.min(...items.map((item) => item.date.getTime()))
+        : null;
+      return { event, items, nextDate };
+    })
+    .filter(
+      (entry): entry is { event: CalendarEvent; items: ScheduledItem[]; nextDate: number } =>
+        entry.nextDate !== null
+    )
+    .sort((a, b) => a.nextDate - b.nextDate);
 
-  const activeIds = new Set(upcoming.map((item) => item.event.id));
+  // Respeta un presupuesto total de notificaciones programadas (seguro bajo el límite de 64 de iOS)
+  const upcoming: CalendarEvent[] = [];
+  let budget = MAX_SCHEDULED_NOTIFICATIONS;
+  for (const entry of withItems) {
+    if (budget <= 0) break;
+    upcoming.push(entry.event);
+    budget -= entry.items.length;
+  }
+
+  const activeIds = new Set(upcoming.map((event) => event.id));
 
   if (Platform.OS === 'web') {
     for (const storedEventId of Array.from(webReminders.keys())) {
@@ -550,7 +645,7 @@ export async function syncEventReminders(events: CalendarEvent[]): Promise<void>
 
     if (!(await hasGrantedPermissions())) return;
 
-    for (const { event } of upcoming) {
+    for (const event of upcoming) {
       const signature = buildEventSignature(event);
       const existing = webReminders.get(event.id);
       if (!existing || existing.signature !== signature) {
@@ -579,7 +674,7 @@ export async function syncEventReminders(events: CalendarEvent[]): Promise<void>
       return;
     }
 
-    for (const { event } of upcoming) {
+    for (const event of upcoming) {
       const signature = buildEventSignature(event);
       const existing = map[event.id];
       if (!existing || existing.signature !== signature) {
@@ -596,7 +691,7 @@ export async function syncEventReminders(events: CalendarEvent[]): Promise<void>
 
 /**
  * Dispara de inmediato una notificación local nativa del sistema:
- * - En Android: usa explícitamente el canal `default` de importancia alta.
+ * - En Android: usa explícitamente el canal `default` de importancia máxima.
  * - En iOS: usa `trigger: null`.
  * - En PC (Electron) / Web: usa la API nativa `Notification` del sistema.
  */
