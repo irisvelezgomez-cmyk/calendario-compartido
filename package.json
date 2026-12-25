@@ -1,6 +1,8 @@
 {
   "name": "calendario-compartido",
   "version": "1.0.0",
+  "description": "Calendario compartido en tiempo real para pareja",
+  "author": "Calendario Compartido",
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
@@ -8,11 +10,15 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
+    "build:web": "expo export -p web",
+    "desktop:dev": "npx expo export -p web && electron electron/main.js",
+    "build:win": "npx expo export -p web && electron-builder --win",
     "prebuild:android": "expo prebuild --platform android --clean",
     "prebuild:ios": "expo prebuild --platform ios --clean",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@expo/metro-runtime": "~58.0.19",
     "@expo/vector-icons": "^15.0.3",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "@supabase/supabase-js": "^2.119.0",
@@ -22,6 +28,7 @@
     "expo-font": "~58.0.0",
     "expo-haptics": "~58.0.0",
     "expo-linking": "~58.0.0",
+    "expo-notifications": "~58.1.12",
     "expo-router": "~58.0.0",
     "expo-splash-screen": "~58.0.0",
     "expo-status-bar": "~58.0.0",
@@ -31,11 +38,64 @@
     "react-native": "0.88.1",
     "react-native-safe-area-context": "~5.11.1",
     "react-native-screens": "~4.30.1",
-    "react-native-url-polyfill": "^2.0.0"
+    "react-native-url-polyfill": "^2.0.0",
+    "react-native-web": "^0.21.4"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
     "@types/react": "~19.3.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "typescript": "~6.0.3"
+  },
+  "build": {
+    "appId": "com.pareja.calendariocompartido",
+    "productName": "Calendario Compartido",
+    "beforeBuild": "electron/beforeBuild.js",
+    "directories": {
+      "output": "dist-desktop"
+    },
+    "files": [
+      "electron/**/*",
+      "dist/**/*",
+      "assets/images/icon.png",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "asarUnpack": [
+      "assets/images/icon.png"
+    ],
+    "extraMetadata": {
+      "main": "electron/main.js",
+      "dependencies": {}
+    },
+    "win": {
+      "icon": "assets/images/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Calendario Compartido",
+      "artifactName": "CalendarioCompartido-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "CalendarioCompartido-Portable-${version}.${ext}"
+    }
   }
 }

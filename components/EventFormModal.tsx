@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -11,10 +10,12 @@ import {
   Switch,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
+import { hapticSuccess, hapticWarning } from '@/lib/haptics';
+import { confirmAction } from '@/lib/dialog';
 import { COLORS, RADIUS, SPACING } from '@/constants/theme';
 import {
   formatDayHeadingES,
@@ -52,6 +53,9 @@ export function EventFormModal({
   onSave,
   onDelete,
 }: EventFormModalProps) {
+  const { width } = useWindowDimensions();
+  const isDesktop = width > 768;
+
   const [title, setTitle] = useState('');
   const [eventDate, setEventDate] = useState(initialDate);
   const [isAllDay, setIsAllDay] = useState(false);
@@ -83,6 +87,18 @@ export function EventFormModal({
       setCreatedBy(defaultCreator);
     }
   }, [visible, editingEvent, initialDate, defaultCreator]);
+
+  useEffect(() => {
+    if (!visible || Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [visible, onClose]);
 
   const handleSubmit = async () => {
     setFormError(null);
@@ -128,7 +144,7 @@ export function EventFormModal({
         },
         editingEvent?.id
       );
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      hapticSuccess();
       onClose();
     } catch (err) {
       setFormError(
@@ -141,33 +157,27 @@ export function EventFormModal({
 
   const confirmDelete = () => {
     if (!editingEvent || !onDelete) return;
-    Alert.alert(
-      'Eliminar evento',
-      `¿Seguro que quieres borrar "${editingEvent.title}" para ambos?`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Eliminar',
-          style: 'destructive',
-          onPress: async () => {
-            setSubmitting(true);
-            try {
-              await onDelete(editingEvent.id);
-              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(
-                () => {}
-              );
-              onClose();
-            } catch (err) {
-              setFormError(
-                err instanceof Error ? err.message : 'No se pudo eliminar el evento.'
-              );
-            } finally {
-              setSubmitting(false);
-            }
-          },
-        },
-      ]
-    );
+    confirmAction({
+      title: 'Eliminar evento',
+      message: `¿Seguro que quieres borrar "${editingEvent.title}" para ambos?`,
+      confirmText: 'Eliminar',
+      cancelText: 'Cancelar',
+      destructive: true,
+      onConfirm: async () => {
+        setSubmitting(true);
+        try {
+          await onDelete(editingEvent.id);
+          hapticWarning();
+          onClose();
+        } catch (err) {
+          setFormError(
+            err instanceof Error ? err.message : 'No se pudo eliminar el evento.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      },
+    });
   };
 
   return (
@@ -179,12 +189,12 @@ export function EventFormModal({
     >
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.backdrop}
+        style={[styles.backdrop, isDesktop && styles.backdropDesktop]}
       >
         <Pressable style={styles.backdropDismiss} onPress={onClose} />
 
-        <View style={styles.sheet}>
-          <View style={styles.handle} />
+        <View style={[styles.sheet, isDesktop && styles.sheetDesktop]}>
+          {!isDesktop && <View style={styles.handle} />}
 
           <View style={styles.sheetHeader}>
             <Text style={styles.sheetTitle}>
@@ -410,8 +420,13 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.overlay,
     justifyContent: 'flex-end',
   },
+  backdropDesktop: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: SPACING.xl,
+  },
   backdropDismiss: {
-    flex: 1,
+    ...StyleSheet.absoluteFill,
   },
   sheet: {
     backgroundColor: COLORS.white,
@@ -421,6 +436,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.xl,
     paddingTop: SPACING.sm,
     paddingBottom: Platform.OS === 'ios' ? SPACING.xxl : SPACING.xl,
+  },
+  sheetDesktop: {
+    width: '100%',
+    maxWidth: 540,
+    maxHeight: '88%',
+    borderRadius: RADIUS.xl,
+    borderWidth: 1,
+    borderColor: COLORS.sand,
+    paddingTop: SPACING.xl,
+    paddingBottom: SPACING.xl,
   },
   handle: {
     width: 42,

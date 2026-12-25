@@ -4,6 +4,7 @@ node_modules/
 # Expo
 .expo/
 dist/
+dist-desktop/
 web-build/
 expo-env.d.ts
 
@@ -28,6 +29,7 @@ Thumbs.db
 *.apk
 *.ipa
 *.aab
+*.exe
 
 # Logs
 npm-debug.*

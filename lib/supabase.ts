@@ -1,13 +1,18 @@
 import { Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { webSafeStorage } from '@/lib/webSafeStorage';
 
 if (Platform.OS !== 'web') {
   require('react-native-url-polyfill/auto');
 }
 
-const ENV_SUPABASE_URL = (process.env.EXPO_PUBLIC_SUPABASE_URL ?? '').trim();
-const ENV_SUPABASE_ANON_KEY = (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '').trim();
+const DEFAULT_SUPABASE_URL = 'https://ynqixtdkfllnvbsvgdav.supabase.co';
+const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_BYZErRyKf0oIHCvkGIwFYg__GwhlGvV';
+
+const ENV_SUPABASE_URL =
+  (process.env.EXPO_PUBLIC_SUPABASE_URL ?? '').trim() || DEFAULT_SUPABASE_URL;
+const ENV_SUPABASE_ANON_KEY =
+  (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '').trim() || DEFAULT_SUPABASE_ANON_KEY;
 
 const CUSTOM_CONFIG_KEY = '@calendario_compartido/supabase_config';
 
@@ -23,7 +28,7 @@ let clientInstance: SupabaseClient | null = null;
 function buildClient(url: string, anonKey: string): SupabaseClient {
   return createClient(url, anonKey, {
     auth: {
-      storage: AsyncStorage,
+      storage: webSafeStorage,
       autoRefreshToken: true,
       persistSession: true,
       detectSessionInUrl: false,
@@ -59,7 +64,7 @@ export async function hydrateSupabaseConfig(): Promise<boolean> {
   }
 
   try {
-    const raw = await AsyncStorage.getItem(CUSTOM_CONFIG_KEY);
+    const raw = await webSafeStorage.getItem(CUSTOM_CONFIG_KEY);
     if (!raw) return false;
     const parsed = JSON.parse(raw) as Partial<SupabaseConfig>;
     if (parsed.url && parsed.anonKey && parsed.url.startsWith('http')) {
@@ -90,7 +95,7 @@ export async function saveCustomSupabaseConfig(
   activeUrl = cleanUrl;
   activeAnonKey = cleanKey;
   clientInstance = buildClient(activeUrl, activeAnonKey);
-  await AsyncStorage.setItem(
+  await webSafeStorage.setItem(
     CUSTOM_CONFIG_KEY,
     JSON.stringify({ url: activeUrl, anonKey: activeAnonKey })
   );

@@ -1,11 +1,51 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { getSupabase, isSupabaseConfigured } from '@/lib/supabase';
+import { formatDayHeadingES } from '@/lib/date';
+import {
+  cancelEventReminder,
+  scheduleEventReminder,
+  showInstantLocalNotification,
+  syncEventReminders,
+} from '@/lib/notifications';
 import type {
   CalendarEvent,
   CalendarEventInput,
   RealtimeStatus,
 } from '@/types/calendar';
+
+const LOCAL_MUTATION_TTL_MS = 15 * 1000;
+
+function isSameMember(a: string | null | undefined, b: string | null | undefined): boolean {
+  const cleanA = (a ?? '').trim().toLowerCase();
+  const cleanB = (b ?? '').trim().toLowerCase();
+  return Boolean(cleanA && cleanB && cleanA === cleanB);
+}
+
+function buildInsertFingerprint(input: {
+  title: string;
+  event_date: string;
+  is_all_day: boolean;
+  start_time: string | null;
+}): string {
+  return [
+    input.title.trim().toLowerCase(),
+    input.event_date,
+    input.is_all_day ? '1' : '0',
+    input.is_all_day ? '' : input.start_time ?? '',
+  ].join('|');
+}
+
+function formatEventWhen(event: Pick<CalendarEvent, 'event_date' | 'is_all_day' | 'start_time'>): string {
+  const dateLabel = formatDayHeadingES(event.event_date);
+  if (event.is_all_day) {
+    return `${dateLabel} · Todo el día`;
+  }
+  if (event.start_time) {
+    return `${dateLabel} a las ${event.start_time}`;
+  }
+  return dateLabel;
+}
 
 function sortEvents(list: CalendarEvent[]): CalendarEvent[] {
   return [...list].sort((a, b) => {
@@ -31,6 +71,38 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
   const [error, setError] = useState<string | null>(null);
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('connecting');
 
+  const memberNameRef = useRef(memberName);
+  memberNameRef.current = memberName;
+
+  const localMutationsRef = useRef<Map<string, number>>(new Map());
+
+  const markLocalMutation = useCallback((key: string) => {
+    const now = Date.now();
+    const map = localMutationsRef.current;
+    for (const [entryKey, expiresAt] of map.entries()) {
+      if (expiresAt <= now) {
+        map.delete(entryKey);
+      }
+    }
+    map.set(key, now + LOCAL_MUTATION_TTL_MS);
+  }, []);
+
+  const consumeLocalMutation = useCallback((key: string): boolean => {
+    const now = Date.now();
+    const map = localMutationsRef.current;
+    for (const [entryKey, expiresAt] of map.entries()) {
+      if (expiresAt <= now) {
+        map.delete(entryKey);
+      }
+    }
+    const expiresAt = map.get(key);
+    if (expiresAt && expiresAt > now) {
+      map.delete(key);
+      return true;
+    }
+    return false;
+  }, []);
+
   const fetchEvents = useCallback(
     async (silent = false) => {
       if (!roomId || !isSupabaseConfigured()) {
@@ -51,8 +123,10 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
         if (fetchError) {
           throw fetchError;
         }
-        setEvents(sortEvents((data ?? []) as CalendarEvent[]));
+        const sorted = sortEvents((data ?? []) as CalendarEvent[]);
+        setEvents(sorted);
         setError(null);
+        void syncEventReminders(sorted);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Error al cargar eventos.';
         setError(msg);
@@ -90,6 +164,28 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
               const withoutDup = prev.filter((item) => item.id !== inserted.id);
               return sortEvents([...withoutDup, inserted]);
             });
+
+            const matchedId = consumeLocalMutation(`INSERT_ID:${inserted.id}`);
+            const matchedFp = consumeLocalMutation(
+              `INSERT_FP:${buildInsertFingerprint(inserted)}`
+            );
+            const isLocal =
+              matchedId ||
+              matchedFp ||
+              isSameMember(inserted.created_by, memberNameRef.current);
+
+            if (!isLocal) {
+              void showInstantLocalNotification(
+                `Nuevo evento de ${inserted.created_by}`,
+                `${inserted.title} · ${formatEventWhen(inserted)}`,
+                {
+                  eventId: inserted.id,
+                  eventDate: inserted.event_date,
+                  type: 'realtime_insert',
+                }
+              );
+              void scheduleEventReminder(inserted);
+            }
           } else if (payload.eventType === 'UPDATE') {
             const updated = payload.new as CalendarEvent;
             setEvents((prev) =>
@@ -97,10 +193,45 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
                 prev.map((item) => (item.id === updated.id ? updated : item))
               )
             );
+
+            const matchedUpdate = consumeLocalMutation(`UPDATE:${updated.id}`);
+            const isLocal =
+              matchedUpdate ||
+              (Boolean(updated.updated_by) &&
+                isSameMember(updated.updated_by, memberNameRef.current));
+
+            if (!isLocal) {
+              const author = updated.updated_by || updated.created_by;
+              void showInstantLocalNotification(
+                `Evento actualizado por ${author}`,
+                `${updated.title} · ${formatEventWhen(updated)}`,
+                {
+                  eventId: updated.id,
+                  eventDate: updated.event_date,
+                  type: 'realtime_update',
+                }
+              );
+              void scheduleEventReminder(updated);
+            }
           } else if (payload.eventType === 'DELETE') {
-            const deletedId = (payload.old as Partial<CalendarEvent>)?.id;
+            const oldRow = payload.old as Partial<CalendarEvent> | undefined;
+            const deletedId = oldRow?.id;
             if (deletedId) {
               setEvents((prev) => prev.filter((item) => item.id !== deletedId));
+              void cancelEventReminder(deletedId);
+
+              const isLocal = consumeLocalMutation(`DELETE:${deletedId}`);
+              if (!isLocal) {
+                const body = oldRow?.title
+                  ? oldRow.event_date
+                    ? `${oldRow.title} · ${formatDayHeadingES(oldRow.event_date)}`
+                    : oldRow.title
+                  : 'Se eliminó un evento del calendario compartido.';
+                void showInstantLocalNotification('Evento eliminado', body, {
+                  eventId: deletedId,
+                  type: 'realtime_delete',
+                });
+              }
             }
           }
         }
@@ -126,7 +257,7 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
       appStateSub.remove();
       supabase.removeChannel(channel);
     };
-  }, [roomId, fetchEvents]);
+  }, [roomId, fetchEvents, consumeLocalMutation]);
 
   const eventsByDate = useMemo(() => {
     const map: Record<string, CalendarEvent[]> = {};
@@ -143,6 +274,9 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
     async (input: CalendarEventInput) => {
       if (!roomId) throw new Error('No hay una sala activa.');
       const supabase = getSupabase();
+      const fingerprint = buildInsertFingerprint(input);
+      markLocalMutation(`INSERT_FP:${fingerprint}`);
+
       const { data, error: insertError } = await supabase
         .from('events')
         .insert({
@@ -162,18 +296,22 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
 
       if (data) {
         const created = data as CalendarEvent;
+        markLocalMutation(`INSERT_ID:${created.id}`);
         setEvents((prev) => {
           const withoutDup = prev.filter((item) => item.id !== created.id);
           return sortEvents([...withoutDup, created]);
         });
+        void scheduleEventReminder(created);
       }
     },
-    [roomId, memberName]
+    [roomId, memberName, markLocalMutation]
   );
 
   const updateEvent = useCallback(
     async (eventId: string, input: CalendarEventInput) => {
       const supabase = getSupabase();
+      markLocalMutation(`UPDATE:${eventId}`);
+
       const { data, error: updateError } = await supabase
         .from('events')
         .update({
@@ -197,22 +335,29 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
         setEvents((prev) =>
           sortEvents(prev.map((item) => (item.id === updated.id ? updated : item)))
         );
+        void scheduleEventReminder(updated);
       }
     },
-    [memberName]
+    [memberName, markLocalMutation]
   );
 
-  const deleteEvent = useCallback(async (eventId: string) => {
-    const supabase = getSupabase();
-    const { error: deleteError } = await supabase
-      .from('events')
-      .delete()
-      .eq('id', eventId);
+  const deleteEvent = useCallback(
+    async (eventId: string) => {
+      const supabase = getSupabase();
+      markLocalMutation(`DELETE:${eventId}`);
 
-    if (deleteError) throw new Error(deleteError.message);
+      const { error: deleteError } = await supabase
+        .from('events')
+        .delete()
+        .eq('id', eventId);
 
-    setEvents((prev) => prev.filter((item) => item.id !== eventId));
-  }, []);
+      if (deleteError) throw new Error(deleteError.message);
+
+      setEvents((prev) => prev.filter((item) => item.id !== eventId));
+      void cancelEventReminder(eventId);
+    },
+    [markLocalMutation]
+  );
 
   return {
     events,

@@ -13,7 +13,7 @@ import {
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
+import { hapticSelection, hapticSuccess } from '@/lib/haptics';
 import { COLORS, RADIUS, SHADOWS, SPACING } from '@/constants/theme';
 import { useSession } from '@/context/SessionContext';
 import { getActiveSupabaseConfig, hasEnvSupabaseConfig } from '@/lib/supabase';
@@ -58,7 +58,7 @@ export default function PairingScreen() {
   }, [isConfigured]);
 
   const switchMode = (nextMode: Mode) => {
-    Haptics.selectionAsync().catch(() => {});
+    hapticSelection();
     setMode(nextMode);
     setErrorMsg(null);
     if (nextMode === 'create' && !roomCode) {
@@ -72,7 +72,7 @@ export default function PairingScreen() {
     try {
       await configureSupabase(supaUrl, supaKey);
       setShowConfigForm(false);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      hapticSuccess();
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Error al guardar la configuración.'
@@ -120,7 +120,7 @@ export default function PairingScreen() {
           memberName,
         });
       }
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      hapticSuccess();
       router.replace('/calendar');
     } catch (err) {
       setErrorMsg(
@@ -228,7 +228,7 @@ export default function PairingScreen() {
                 {mode === 'create' && (
                   <Pressable
                     onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
+                      hapticSelection();
                       setRoomCode(generateRoomCode());
                     }}
                     hitSlop={8}
@@ -372,6 +372,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.xl,
     paddingVertical: SPACING.xxl,
     gap: SPACING.xl,
+    width: '100%',
+    maxWidth: 480,
+    alignSelf: 'center',
   },
   hero: {
     alignItems: 'center',

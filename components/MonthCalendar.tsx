@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
+import { hapticSelection } from '@/lib/haptics';
 import { COLORS, RADIUS, SHADOWS, SPACING } from '@/constants/theme';
 import {
   WEEKDAYS_SHORT_ES,
@@ -42,12 +42,12 @@ export function MonthCalendar({
   }, [cells]);
 
   const handleMonthStep = (delta: number) => {
-    Haptics.selectionAsync().catch(() => {});
+    hapticSelection();
     onChangeMonth(delta);
   };
 
   const handleSelectDay = (iso: string) => {
-    Haptics.selectionAsync().catch(() => {});
+    hapticSelection();
     onSelectDate(iso);
   };
 

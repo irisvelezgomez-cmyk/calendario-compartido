@@ -10,6 +10,7 @@ import {
   loadStoredSession,
   saveStoredSession,
 } from '@/lib/storage';
+import { cancelAllEventReminders } from '@/lib/notifications';
 import type { RoomSession, SharedRoom } from '@/types/calendar';
 
 interface SessionContextValue {
@@ -184,6 +185,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   );
 
   const leaveRoom = useCallback(async () => {
+    await cancelAllEventReminders().catch(() => {});
     await clearStoredSession();
     setSession(null);
   }, []);

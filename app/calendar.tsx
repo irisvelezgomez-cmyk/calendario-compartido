@@ -1,17 +1,19 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Redirect } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
+import { hapticLightImpact, hapticSelection } from '@/lib/haptics';
 import { COLORS, RADIUS, SHADOWS, SPACING } from '@/constants/theme';
 import { useSession } from '@/context/SessionContext';
 import { useCalendarEvents } from '@/hooks/useCalendarEvents';
@@ -19,11 +21,18 @@ import { MonthCalendar } from '@/components/MonthCalendar';
 import { EventCard } from '@/components/EventCard';
 import { EventFormModal } from '@/components/EventFormModal';
 import { RoomSettingsModal } from '@/components/RoomSettingsModal';
-import { formatDayHeadingES, getTodayISO, parseISODate } from '@/lib/date';
+import {
+  formatDayHeadingES,
+  getTodayISO,
+  parseISODate,
+  shiftISODate,
+} from '@/lib/date';
 import type { CalendarEvent, CalendarEventInput } from '@/types/calendar';
 
 export default function CalendarScreen() {
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const isDesktop = width > 768;
   const { session, updateMemberName, updateRoomName, leaveRoom } = useSession();
 
   const todayISO = getTodayISO();
@@ -58,27 +67,26 @@ export default function CalendarScreen() {
     [eventsByDate, selectedDate]
   );
 
-  if (!session) {
-    return <Redirect href="/pairing" />;
-  }
-
-  const handleChangeMonth = (delta: number) => {
+  const handleChangeMonth = useCallback((delta: number) => {
     const next = new Date(visibleYear, visibleMonth + delta, 1);
     setVisibleYear(next.getFullYear());
     setVisibleMonth(next.getMonth());
-  };
+  }, [visibleYear, visibleMonth]);
 
-  const handleSelectDate = (iso: string) => {
-    setSelectedDate(iso);
-    const parsed = parseISODate(iso);
-    if (parsed && (parsed.year !== visibleYear || parsed.month !== visibleMonth)) {
-      setVisibleYear(parsed.year);
-      setVisibleMonth(parsed.month);
-    }
-  };
+  const handleSelectDate = useCallback(
+    (iso: string) => {
+      setSelectedDate(iso);
+      const parsed = parseISODate(iso);
+      if (parsed && (parsed.year !== visibleYear || parsed.month !== visibleMonth)) {
+        setVisibleYear(parsed.year);
+        setVisibleMonth(parsed.month);
+      }
+    },
+    [visibleYear, visibleMonth]
+  );
 
-  const handleJumpToday = () => {
-    Haptics.selectionAsync().catch(() => {});
+  const handleJumpToday = useCallback(() => {
+    hapticSelection();
     const nowISO = getTodayISO();
     const parts = parseISODate(nowISO);
     if (parts) {
@@ -86,19 +94,83 @@ export default function CalendarScreen() {
       setVisibleMonth(parts.month);
     }
     setSelectedDate(nowISO);
-  };
+  }, []);
 
-  const handleOpenNewEvent = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  const handleOpenNewEvent = useCallback(() => {
+    hapticLightImpact();
     setEditingEvent(null);
     setFormVisible(true);
-  };
+  }, []);
 
-  const handleEditEvent = (ev: CalendarEvent) => {
-    Haptics.selectionAsync().catch(() => {});
+  const handleEditEvent = useCallback((ev: CalendarEvent) => {
+    hapticSelection();
     setEditingEvent(ev);
     setFormVisible(true);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === 'Escape') {
+        if (formVisible) {
+          setFormVisible(false);
+        } else if (settingsVisible) {
+          setSettingsVisible(false);
+        }
+        return;
+      }
+
+      if (formVisible || settingsVisible) return;
+
+      const target = e.target as HTMLElement | null;
+      const tagName = target?.tagName?.toUpperCase();
+      if (
+        tagName === 'INPUT' ||
+        tagName === 'TEXTAREA' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleSelectDate(shiftISODate(selectedDate, -1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleSelectDate(shiftISODate(selectedDate, 1));
+      } else if (e.key === 'PageUp') {
+        e.preventDefault();
+        handleChangeMonth(-1);
+      } else if (e.key === 'PageDown') {
+        e.preventDefault();
+        handleChangeMonth(1);
+      } else if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        handleJumpToday();
+      } else if (e.key === 'n' || e.key === 'N') {
+        e.preventDefault();
+        handleOpenNewEvent();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    formVisible,
+    settingsVisible,
+    selectedDate,
+    handleSelectDate,
+    handleChangeMonth,
+    handleJumpToday,
+    handleOpenNewEvent,
+  ]);
+
+  if (!session) {
+    return <Redirect href="/pairing" />;
+  }
 
   const handleSaveEvent = async (input: CalendarEventInput, editingId?: string) => {
     if (editingId) {
@@ -110,10 +182,71 @@ export default function CalendarScreen() {
     handleSelectDate(input.event_date);
   };
 
+  const agendaSection = (
+    <View style={isDesktop ? styles.agendaColumn : styles.agendaStack}>
+      {/* Banner de error si hay fallo de red */}
+      {error ? (
+        <Pressable onPress={refresh} style={styles.errorBanner}>
+          <Ionicons name="cloud-offline-outline" size={16} color={COLORS.danger} />
+          <Text style={styles.errorBannerText}>
+            {error} · Pulsa para reintentar
+          </Text>
+        </Pressable>
+      ) : null}
+
+      {/* Cabecera de la agenda del día seleccionado */}
+      <View style={styles.agendaHeader}>
+        <Text style={styles.agendaDate}>{formatDayHeadingES(selectedDate)}</Text>
+        <View style={styles.countBadge}>
+          <Text style={styles.countBadgeText}>
+            {selectedDayEvents.length === 1
+              ? '1 evento'
+              : `${selectedDayEvents.length} eventos`}
+          </Text>
+        </View>
+      </View>
+
+      {/* Lista de eventos del día */}
+      {isLoading ? (
+        <View style={styles.loadingCard}>
+          <ActivityIndicator color={COLORS.mediumBrown} />
+          <Text style={styles.loadingText}>Cargando calendario...</Text>
+        </View>
+      ) : selectedDayEvents.length === 0 ? (
+        <Pressable
+          onPress={handleOpenNewEvent}
+          style={({ pressed }) => [
+            styles.emptyCard,
+            pressed && { backgroundColor: COLORS.softTint },
+          ]}
+        >
+          <View style={styles.emptyIconCircle}>
+            <Ionicons name="calendar-clear-outline" size={24} color={COLORS.lightBrown} />
+          </View>
+          <Text style={styles.emptyTitle}>Sin eventos para este día</Text>
+          <Text style={styles.emptySubtitle}>
+            Toca aquí o pulsa el botón + para añadir un plan compartido.
+          </Text>
+        </Pressable>
+      ) : (
+        <View style={styles.eventsList}>
+          {selectedDayEvents.map((ev) => (
+            <EventCard
+              key={ev.id}
+              event={ev}
+              currentMemberName={session.memberName}
+              onPress={handleEditEvent}
+            />
+          ))}
+        </View>
+      )}
+    </View>
+  );
+
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       {/* Cabecera superior */}
-      <View style={styles.topBar}>
+      <View style={[styles.topBar, isDesktop && styles.topBarDesktop]}>
         <View style={styles.topLeft}>
           <Text style={styles.roomTitle} numberOfLines={1}>
             {session.roomName}
@@ -138,6 +271,39 @@ export default function CalendarScreen() {
         </View>
 
         <View style={styles.topActions}>
+          {isDesktop ? (
+            <>
+              <Pressable
+                onPress={handleOpenNewEvent}
+                style={({ pressed }) => [
+                  styles.newEventTopBtn,
+                  pressed && styles.newEventTopBtnPressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Añadir nuevo evento"
+              >
+                <Ionicons name="add" size={18} color={COLORS.white} />
+                <Text style={styles.newEventTopText}>Nuevo</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={refresh}
+                disabled={isRefreshing}
+                style={({ pressed }) => [
+                  styles.iconButton,
+                  pressed && styles.pillPressed,
+                ]}
+                accessibilityLabel="Actualizar calendario"
+              >
+                {isRefreshing ? (
+                  <ActivityIndicator size="small" color={COLORS.mediumBrown} />
+                ) : (
+                  <Ionicons name="refresh-outline" size={19} color={COLORS.darkBrown} />
+                )}
+              </Pressable>
+            </>
+          ) : null}
+
           <Pressable
             onPress={handleJumpToday}
             style={({ pressed }) => [
@@ -166,7 +332,8 @@ export default function CalendarScreen() {
         style={styles.flex}
         contentContainerStyle={[
           styles.scrollContent,
-          { paddingBottom: Math.max(insets.bottom, 16) + 96 },
+          isDesktop && styles.scrollContentDesktop,
+          { paddingBottom: Math.max(insets.bottom, 16) + (isDesktop ? 40 : 96) },
         ]}
         showsVerticalScrollIndicator={false}
         refreshControl={
@@ -178,88 +345,52 @@ export default function CalendarScreen() {
           />
         }
       >
-        {/* Vista mensual */}
-        <MonthCalendar
-          year={visibleYear}
-          monthIndex={visibleMonth}
-          selectedDate={selectedDate}
-          currentMemberName={session.memberName}
-          eventsByDate={eventsByDate}
-          onSelectDate={handleSelectDate}
-          onChangeMonth={handleChangeMonth}
-        />
-
-        {/* Banner de error si hay fallo de red */}
-        {error ? (
-          <Pressable onPress={refresh} style={styles.errorBanner}>
-            <Ionicons name="cloud-offline-outline" size={16} color={COLORS.danger} />
-            <Text style={styles.errorBannerText}>
-              {error} · Pulsa para reintentar
-            </Text>
-          </Pressable>
-        ) : null}
-
-        {/* Cabecera de la agenda del día seleccionado */}
-        <View style={styles.agendaHeader}>
-          <Text style={styles.agendaDate}>{formatDayHeadingES(selectedDate)}</Text>
-          <View style={styles.countBadge}>
-            <Text style={styles.countBadgeText}>
-              {selectedDayEvents.length === 1
-                ? '1 evento'
-                : `${selectedDayEvents.length} eventos`}
-            </Text>
-          </View>
-        </View>
-
-        {/* Lista de eventos del día */}
-        {isLoading ? (
-          <View style={styles.loadingCard}>
-            <ActivityIndicator color={COLORS.mediumBrown} />
-            <Text style={styles.loadingText}>Cargando calendario...</Text>
-          </View>
-        ) : selectedDayEvents.length === 0 ? (
-          <Pressable
-            onPress={handleOpenNewEvent}
-            style={({ pressed }) => [
-              styles.emptyCard,
-              pressed && { backgroundColor: COLORS.softTint },
-            ]}
-          >
-            <View style={styles.emptyIconCircle}>
-              <Ionicons name="calendar-clear-outline" size={24} color={COLORS.lightBrown} />
-            </View>
-            <Text style={styles.emptyTitle}>Sin eventos para este día</Text>
-            <Text style={styles.emptySubtitle}>
-              Toca aquí o pulsa el botón + para añadir un plan compartido.
-            </Text>
-          </Pressable>
-        ) : (
-          <View style={styles.eventsList}>
-            {selectedDayEvents.map((ev) => (
-              <EventCard
-                key={ev.id}
-                event={ev}
+        {isDesktop ? (
+          <View style={styles.desktopGrid}>
+            <View style={styles.calendarColumn}>
+              <MonthCalendar
+                year={visibleYear}
+                monthIndex={visibleMonth}
+                selectedDate={selectedDate}
                 currentMemberName={session.memberName}
-                onPress={handleEditEvent}
+                eventsByDate={eventsByDate}
+                onSelectDate={handleSelectDate}
+                onChangeMonth={handleChangeMonth}
               />
-            ))}
+            </View>
+            {agendaSection}
           </View>
+        ) : (
+          <>
+            <MonthCalendar
+              year={visibleYear}
+              monthIndex={visibleMonth}
+              selectedDate={selectedDate}
+              currentMemberName={session.memberName}
+              eventsByDate={eventsByDate}
+              onSelectDate={handleSelectDate}
+              onChangeMonth={handleChangeMonth}
+            />
+            {agendaSection}
+          </>
         )}
       </ScrollView>
 
-      {/* Botón flotante (+) marrón */}
-      <Pressable
-        onPress={handleOpenNewEvent}
-        style={({ pressed }) => [
-          styles.fab,
-          { bottom: Math.max(insets.bottom, 16) + 14 },
-          pressed && styles.fabPressed,
-        ]}
-        accessibilityRole="button"
-        accessibilityLabel="Añadir nuevo evento"
-      >
-        <Ionicons name="add" size={30} color={COLORS.white} />
-      </Pressable>
+      {/* Botón flotante (+) marrón en móvil */}
+      {!isDesktop && (
+        <Pressable
+          onPress={handleOpenNewEvent}
+          style={({ pressed }) => [
+            styles.fab,
+            { bottom: Math.max(insets.bottom, 16) + 14 },
+            pressed && styles.fabPressed,
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Añadir nuevo evento"
+        >
+          <Ionicons name="add" size={30} color={COLORS.white} />
+        </Pressable>
+      )}
 
       {/* Modal crear / editar evento */}
       <EventFormModal
@@ -302,6 +433,13 @@ const styles = StyleSheet.create({
     paddingTop: SPACING.sm,
     paddingBottom: SPACING.md,
     gap: SPACING.md,
+    width: '100%',
+    maxWidth: 1040,
+    alignSelf: 'center',
+  },
+  topBarDesktop: {
+    paddingTop: SPACING.lg,
+    paddingBottom: SPACING.lg,
   },
   topLeft: {
     flex: 1,
@@ -342,6 +480,24 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.full,
     ...SHADOWS.soft,
   },
+  newEventTopBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: COLORS.mediumBrown,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: RADIUS.full,
+    ...SHADOWS.soft,
+  },
+  newEventTopBtnPressed: {
+    backgroundColor: COLORS.darkBrown,
+  },
+  newEventTopText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
   todayText: {
     fontSize: 13,
     fontWeight: '700',
@@ -364,6 +520,27 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingHorizontal: SPACING.xl,
     paddingTop: SPACING.xs,
+    gap: SPACING.lg,
+    width: '100%',
+    maxWidth: 1040,
+    alignSelf: 'center',
+  },
+  scrollContentDesktop: {
+    paddingTop: SPACING.sm,
+  },
+  desktopGrid: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: SPACING.xl,
+  },
+  calendarColumn: {
+    flex: 1.15,
+  },
+  agendaColumn: {
+    flex: 0.85,
+    gap: SPACING.md,
+  },
+  agendaStack: {
     gap: SPACING.lg,
   },
   errorBanner: {

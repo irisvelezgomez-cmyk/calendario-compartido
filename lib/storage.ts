@@ -1,11 +1,11 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { webSafeStorage } from '@/lib/webSafeStorage';
 import type { RoomSession } from '@/types/calendar';
 
 const SESSION_KEY = '@calendario_compartido/session_v1';
 
 export async function loadStoredSession(): Promise<RoomSession | null> {
   try {
-    const raw = await AsyncStorage.getItem(SESSION_KEY);
+    const raw = await webSafeStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<RoomSession>;
     if (parsed.roomId && parsed.roomCode && parsed.memberName) {
@@ -23,9 +23,9 @@ export async function loadStoredSession(): Promise<RoomSession | null> {
 }
 
 export async function saveStoredSession(session: RoomSession): Promise<void> {
-  await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  await webSafeStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
 
 export async function clearStoredSession(): Promise<void> {
-  await AsyncStorage.removeItem(SESSION_KEY);
+  await webSafeStorage.removeItem(SESSION_KEY);
 }

@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert,
   Modal,
   Platform,
   Pressable,
@@ -12,7 +11,8 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import * as Haptics from 'expo-haptics';
+import { hapticSelection, hapticSuccess } from '@/lib/haptics';
+import { confirmAction, showAlert } from '@/lib/dialog';
 import { COLORS, RADIUS, SPACING } from '@/constants/theme';
 import type { RealtimeStatus, RoomSession } from '@/types/calendar';
 
@@ -48,17 +48,43 @@ export function RoomSettingsModal({
     }
   }, [visible, session]);
 
+  useEffect(() => {
+    if (!visible || Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [visible, onClose]);
+
   const handleCopyCode = async () => {
     await Clipboard.setStringAsync(session.roomCode);
-    Haptics.selectionAsync().catch(() => {});
+    hapticSelection();
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
   const handleShareCode = async () => {
-    await Share.share({
-      message: `Únete a nuestro calendario compartido "${session.roomName}". Código de sala: ${session.roomCode} (usa nuestro PIN secreto).`,
-    });
+    const message = `Únete a nuestro calendario compartido "${session.roomName}". Código de sala: ${session.roomCode} (usa nuestro PIN secreto).`;
+    if (Platform.OS === 'web') {
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+          await navigator.share({ text: message });
+          return;
+        }
+      } catch {
+        // Fallback a copiar al portapapeles si el usuario cancela o no está soportado
+      }
+      await Clipboard.setStringAsync(message);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+      return;
+    }
+
+    await Share.share({ message });
   };
 
   const handleSave = async () => {
@@ -70,10 +96,10 @@ export function RoomSettingsModal({
       if (roomName.trim() && roomName.trim() !== session.roomName) {
         await onUpdateRoomName(roomName.trim());
       }
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      hapticSuccess();
       onClose();
     } catch (err) {
-      Alert.alert(
+      showAlert(
         'Error',
         err instanceof Error ? err.message : 'No se pudieron guardar los cambios.'
       );
@@ -83,21 +109,18 @@ export function RoomSettingsModal({
   };
 
   const confirmLeave = () => {
-    Alert.alert(
-      'Salir de la sala',
-      'Tus eventos seguirán guardados en la nube y podrás volver a entrar con el código y el PIN.',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Salir',
-          style: 'destructive',
-          onPress: async () => {
-            onClose();
-            await onLeaveRoom();
-          },
-        },
-      ]
-    );
+    confirmAction({
+      title: 'Salir de la sala',
+      message:
+        'Tus eventos seguirán guardados en la nube y podrás volver a entrar con el código y el PIN.',
+      confirmText: 'Salir',
+      cancelText: 'Cancelar',
+      destructive: true,
+      onConfirm: async () => {
+        onClose();
+        await onLeaveRoom();
+      },
+    });
   };
 
   const statusText =
@@ -214,7 +237,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.xl,
   },
   backdropDismiss: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   card: {
     backgroundColor: COLORS.white,
@@ -223,6 +246,9 @@ const styles = StyleSheet.create({
     gap: SPACING.md,
     borderWidth: 1,
     borderColor: COLORS.sand,
+    width: '100%',
+    maxWidth: 480,
+    alignSelf: 'center',
   },
   header: {
     flexDirection: 'row',

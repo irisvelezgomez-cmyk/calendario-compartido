@@ -24,12 +24,19 @@
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#FAF8F5"
       },
-      "edgeToEdgeEnabled": true
+      "edgeToEdgeEnabled": true,
+      "permissions": [
+        "android.permission.POST_NOTIFICATIONS"
+      ]
     },
     "web": {
       "bundler": "metro",
-      "output": "static",
-      "favicon": "./assets/images/favicon.png"
+      "output": "single",
+      "name": "Calendario Compartido",
+      "shortName": "Calendario",
+      "favicon": "./assets/images/favicon.png",
+      "backgroundColor": "#FAF8F5",
+      "themeColor": "#6D4C41"
     },
     "plugins": [
       "expo-router",
@@ -40,6 +47,15 @@
           "imageWidth": 200,
           "resizeMode": "contain",
           "backgroundColor": "#FAF8F5"
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#6D4C41",
+          "defaultChannel": "default",
+          "enableRemoteNotifications": false,
+          "enableBackgroundRemoteNotifications": false
         }
       ]
     ],
