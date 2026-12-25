@@ -1,7 +1,8 @@
-const { app, BrowserWindow, Menu, protocol, shell } = require('electron');
+const { app, BrowserWindow, Menu, protocol, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const APP_ID = 'com.pareja.calendariocompartido';
 const APP_SCHEME = 'app';
 const APP_HOST = 'calendario';
 const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
@@ -197,6 +198,41 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    if (process.platform === 'win32') {
+      app.setAppUserModelId(APP_ID);
+    }
+
+    const isTrustedOrigin = (origin) => {
+      if (!origin) return false;
+      if (origin.startsWith(APP_ORIGIN)) return true;
+      if (
+        process.env.ELECTRON_START_URL &&
+        origin.startsWith(process.env.ELECTRON_START_URL)
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    session.defaultSession.setPermissionCheckHandler(
+      (_webContents, permission, requestingOrigin) => {
+        if (permission === 'notifications') {
+          return isTrustedOrigin(requestingOrigin);
+        }
+        return false;
+      }
+    );
+
+    session.defaultSession.setPermissionRequestHandler(
+      (webContents, permission, callback) => {
+        if (permission === 'notifications') {
+          callback(isTrustedOrigin(webContents?.getURL?.() || ''));
+          return;
+        }
+        callback(false);
+      }
+    );
+
     registerAppProtocol();
     createWindow();
 
