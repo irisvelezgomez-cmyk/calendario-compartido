@@ -14,7 +14,8 @@ concurrency:
 env:
   EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
   EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_ANON_KEY }}
-  CSC_IDENTITY_AUTO_DISCOVERY: false
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+  CI: '1'
 
 jobs:
   build-windows:
@@ -38,12 +39,17 @@ jobs:
         env:
           EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
           EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_ANON_KEY }}
-          CSC_IDENTITY_AUTO_DISCOVERY: false
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          CI: '1'
         run: npm run build:win
 
       - name: Verify generated .exe artifacts
         shell: pwsh
         run: |
+          if (-not (Test-Path "dist/index.html")) {
+            Write-Error "No se encontró dist/index.html tras expo export -p web"
+            exit 1
+          }
           $exes = Get-ChildItem -Path "dist-desktop" -Filter "*.exe" -File -ErrorAction SilentlyContinue
           if (-not $exes -or $exes.Count -eq 0) {
             Write-Error "No se encontró ningún archivo .exe en dist-desktop/"

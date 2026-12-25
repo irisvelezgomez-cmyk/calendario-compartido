@@ -12,7 +12,7 @@
     "web": "expo start --web",
     "build:web": "expo export -p web",
     "desktop:dev": "npx expo export -p web && electron electron/main.js",
-    "build:win": "npx expo export -p web && electron-builder --win",
+    "build:win": "npx expo export -p web && electron-builder --win --publish never",
     "prebuild:android": "expo prebuild --platform android --clean",
     "prebuild:ios": "expo prebuild --platform ios --clean",
     "typecheck": "tsc --noEmit"
@@ -51,6 +51,7 @@
   "build": {
     "appId": "com.pareja.calendariocompartido",
     "productName": "Calendario Compartido",
+    "publish": null,
     "beforeBuild": "electron/beforeBuild.js",
     "directories": {
       "output": "dist-desktop"
