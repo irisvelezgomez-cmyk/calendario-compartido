@@ -24,7 +24,7 @@ interface WebReminderRecord {
   notificationId: string;
 }
 
-// Configura la presentación en primer plano (banner/alerta, lista y sonido) en móvil
+// Configura la presentación en primer plano (banner/alerta, lista, sonido y prioridad alta) en móvil
 if (Platform.OS !== 'web') {
   Notifications.setNotificationHandler({
     handleNotification: async () => ({
@@ -32,6 +32,7 @@ if (Platform.OS !== 'web') {
       shouldShowList: true,
       shouldPlaySound: true,
       shouldSetBadge: false,
+      priority: Notifications.AndroidNotificationPriority.HIGH,
     }),
   });
 }
@@ -39,6 +40,75 @@ if (Platform.OS !== 'web') {
 let reminderCache: ReminderMap | null = null;
 let operationQueue: Promise<unknown> = Promise.resolve();
 let initInFlight: Promise<boolean> | null = null;
+let lastNotificationError: string | null = null;
+
+export interface NotificationDiagnostics {
+  granted: boolean;
+  status: string;
+  canAskAgain: boolean | null;
+  platform: string;
+  channelId: string;
+}
+
+export function getLastNotificationError(): string | null {
+  return lastNotificationError;
+}
+
+export async function getNotificationDiagnostics(): Promise<NotificationDiagnostics> {
+  if (Platform.OS === 'web') {
+    if (!isWebNotificationSupported()) {
+      return {
+        granted: false,
+        status: 'unsupported',
+        canAskAgain: false,
+        platform: 'web',
+        channelId: DEFAULT_CHANNEL_ID,
+      };
+    }
+    const perm = window.Notification.permission;
+    return {
+      granted: perm === 'granted',
+      status: perm,
+      canAskAgain: perm === 'default',
+      platform: 'web',
+      channelId: DEFAULT_CHANNEL_ID,
+    };
+  }
+
+  try {
+    const settings = await Notifications.getPermissionsAsync();
+    return {
+      granted: settings.status === 'granted',
+      status: settings.status,
+      canAskAgain: typeof settings.canAskAgain === 'boolean' ? settings.canAskAgain : null,
+      platform: Platform.OS,
+      channelId: DEFAULT_CHANNEL_ID,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    lastNotificationError = msg;
+    return {
+      granted: false,
+      status: `error: ${msg}`,
+      canAskAgain: null,
+      platform: Platform.OS,
+      channelId: DEFAULT_CHANNEL_ID,
+    };
+  }
+}
+
+async function ensureAndroidChannel(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  await Notifications.setNotificationChannelAsync(DEFAULT_CHANNEL_ID, {
+    name: 'Recordatorios y avisos',
+    importance: Notifications.AndroidImportance.HIGH,
+    vibrationPattern: [0, 250, 250, 250],
+    lightColor: '#6D4C41',
+    sound: 'default',
+    enableVibrate: true,
+    showBadge: true,
+  });
+}
 
 // Temporizadores en memoria para recordatorios locales en PC (Electron) / Web
 const webReminders = new Map<string, WebReminderRecord>();
@@ -257,17 +327,7 @@ export async function initNotifications(): Promise<boolean> {
     }
 
     try {
-      if (Platform.OS === 'android') {
-        await Notifications.setNotificationChannelAsync(DEFAULT_CHANNEL_ID, {
-          name: 'Recordatorios y avisos',
-          importance: Notifications.AndroidImportance.HIGH,
-          vibrationPattern: [0, 250, 250, 250],
-          lightColor: '#6D4C41',
-          sound: 'default',
-          enableVibrate: true,
-          showBadge: true,
-        });
-      }
+      await ensureAndroidChannel();
 
       const existing = await Notifications.getPermissionsAsync();
       let finalStatus = existing.status;
@@ -283,8 +343,15 @@ export async function initNotifications(): Promise<boolean> {
         finalStatus = requested.status;
       }
 
+      if (finalStatus !== 'granted') {
+        lastNotificationError = `Permiso de notificaciones no concedido (estado: ${finalStatus}). Actívalo en Ajustes del sistema.`;
+      } else {
+        lastNotificationError = null;
+      }
+
       return finalStatus === 'granted';
-    } catch {
+    } catch (err) {
+      lastNotificationError = err instanceof Error ? err.message : String(err);
       return false;
     }
   };
@@ -538,18 +605,45 @@ export async function showInstantLocalNotification(
   body: string,
   data?: Record<string, unknown>
 ): Promise<string | null> {
+  lastNotificationError = null;
+
   if (initInFlight) {
     await initInFlight;
   }
 
   if (Platform.OS === 'web') {
-    return showWebNotification(title, body, data);
+    if (!isWebNotificationSupported()) {
+      lastNotificationError = 'Este entorno web no soporta la API Notification.';
+      return null;
+    }
+    if (window.Notification.permission !== 'granted') {
+      const granted = await initNotifications();
+      if (!granted) {
+        lastNotificationError = `Permiso de notificaciones no concedido en web/PC (estado: ${window.Notification.permission}).`;
+        return null;
+      }
+    }
+    const id = showWebNotification(title, body, data);
+    if (!id) {
+      lastNotificationError = 'No se pudo mostrar la notificación nativa en web/PC.';
+    }
+    return id;
   }
 
-  const granted = await hasGrantedPermissions();
-  if (!granted) return null;
-
   try {
+    await ensureAndroidChannel();
+
+    let granted = await hasGrantedPermissions();
+    if (!granted) {
+      granted = await initNotifications();
+    }
+
+    if (!granted) {
+      const diag = await getNotificationDiagnostics();
+      lastNotificationError = `Permiso de notificaciones no concedido (estado: ${diag.status}). Actívalo en Ajustes del sistema.`;
+      return null;
+    }
+
     return await Notifications.scheduleNotificationAsync({
       content: {
         title,
@@ -559,7 +653,8 @@ export async function showInstantLocalNotification(
       },
       trigger: Platform.OS === 'android' ? { channelId: DEFAULT_CHANNEL_ID } : null,
     });
-  } catch {
+  } catch (err) {
+    lastNotificationError = err instanceof Error ? err.message : String(err);
     return null;
   }
 }

@@ -13,6 +13,11 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { hapticSelection, hapticSuccess } from '@/lib/haptics';
 import { confirmAction, showAlert } from '@/lib/dialog';
+import {
+  getLastNotificationError,
+  getNotificationDiagnostics,
+  showInstantLocalNotification,
+} from '@/lib/notifications';
 import { COLORS, RADIUS, SPACING } from '@/constants/theme';
 import type { RealtimeStatus, RoomSession } from '@/types/calendar';
 
@@ -39,12 +44,15 @@ export function RoomSettingsModal({
   const [roomName, setRoomName] = useState(session.roomName);
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [testingNotification, setTestingNotification] = useState(false);
+  const [testNotificationStatus, setTestNotificationStatus] = useState<string | null>(null);
 
   useEffect(() => {
     if (visible) {
       setMemberName(session.memberName);
       setRoomName(session.roomName);
       setCopied(false);
+      setTestNotificationStatus(null);
     }
   }, [visible, session]);
 
@@ -85,6 +93,33 @@ export function RoomSettingsModal({
     }
 
     await Share.share({ message });
+  };
+
+  const handleTestNotification = async () => {
+    hapticSelection();
+    setTestingNotification(true);
+    setTestNotificationStatus(null);
+    try {
+      const id = await showInstantLocalNotification(
+        'Prueba de notificación',
+        'Si ves esto, Android permite mostrar los avisos de la app.'
+      );
+      if (!id) {
+        const diag = await getNotificationDiagnostics();
+        const reason = getLastNotificationError() ?? 'La función devolvió null sin error.';
+        const details = `${reason}\n\nPlataforma: ${diag.platform}\nPermiso: ${diag.status}\nPuede volver a pedir: ${diag.canAskAgain ?? 'desconocido'}\nCanal: ${diag.channelId}\nRealtime: ${realtimeStatus}`;
+        setTestNotificationStatus(`Error: ${reason}`);
+        showAlert('No se pudo mostrar la notificación', details);
+        return;
+      }
+      setTestNotificationStatus(`Enviada correctamente (Realtime: ${realtimeStatus})`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setTestNotificationStatus(`Error: ${msg}`);
+      showAlert('Error al probar notificación', msg);
+    } finally {
+      setTestingNotification(false);
+    }
   };
 
   const handleSave = async () => {
@@ -179,6 +214,31 @@ export function RoomSettingsModal({
               ]}
             />
             <Text style={styles.statusText}>{statusText}</Text>
+          </View>
+
+          {/* Botón temporal de prueba de notificaciones */}
+          <View style={styles.testNotifBlock}>
+            <Pressable
+              onPress={handleTestNotification}
+              disabled={testingNotification}
+              style={({ pressed }) => [
+                styles.testNotifBtn,
+                pressed && { backgroundColor: COLORS.softTint },
+                testingNotification && { opacity: 0.65 },
+              ]}
+            >
+              <Ionicons
+                name="notifications-outline"
+                size={16}
+                color={COLORS.mediumBrown}
+              />
+              <Text style={styles.testNotifBtnText}>
+                {testingNotification ? 'Enviando prueba...' : 'Probar notificación'}
+              </Text>
+            </Pressable>
+            {testNotificationStatus ? (
+              <Text style={styles.testNotifStatus}>{testNotificationStatus}</Text>
+            ) : null}
           </View>
 
           {/* Campos editables */}
@@ -326,6 +386,31 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: COLORS.lightBrown,
     fontWeight: '500',
+  },
+  testNotifBlock: {
+    gap: 4,
+  },
+  testNotifBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: COLORS.offWhite,
+    borderWidth: 1,
+    borderColor: COLORS.sand,
+    borderRadius: RADIUS.md,
+    paddingVertical: 10,
+    paddingHorizontal: SPACING.md,
+  },
+  testNotifBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.mediumBrown,
+  },
+  testNotifStatus: {
+    fontSize: 11,
+    color: COLORS.lightBrown,
+    textAlign: 'center',
   },
   field: {
     gap: 6,

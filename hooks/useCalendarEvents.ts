@@ -14,13 +14,8 @@ import type {
   RealtimeStatus,
 } from '@/types/calendar';
 
-const LOCAL_MUTATION_TTL_MS = 15 * 1000;
-
-function isSameMember(a: string | null | undefined, b: string | null | undefined): boolean {
-  const cleanA = (a ?? '').trim().toLowerCase();
-  const cleanB = (b ?? '').trim().toLowerCase();
-  return Boolean(cleanA && cleanB && cleanA === cleanB);
-}
+const LOCAL_MUTATION_TTL_MS = 20 * 1000;
+const RECONNECT_DELAY_MS = 4 * 1000;
 
 function buildInsertFingerprint(input: {
   title: string;
@@ -70,10 +65,12 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('connecting');
+  const [reconnectTick, setReconnectTick] = useState(0);
 
-  const memberNameRef = useRef(memberName);
-  memberNameRef.current = memberName;
+  const realtimeStatusRef = useRef<RealtimeStatus>('connecting');
+  realtimeStatusRef.current = realtimeStatus;
 
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const localMutationsRef = useRef<Map<string, number>>(new Map());
 
   const markLocalMutation = useCallback((key: string) => {
@@ -141,14 +138,41 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
   useEffect(() => {
     if (!roomId || !isSupabaseConfigured()) return;
 
-    setIsLoading(true);
+    let isCancelled = false;
+
+    const clearReconnectTimer = () => {
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (isCancelled || reconnectTimerRef.current) return;
+      reconnectTimerRef.current = setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (!isCancelled) {
+          setReconnectTick((n) => n + 1);
+        }
+      }, RECONNECT_DELAY_MS);
+    };
+
+    if (reconnectTick === 0) {
+      setIsLoading(true);
+    }
     fetchEvents(true);
 
     const supabase = getSupabase();
     setRealtimeStatus('connecting');
 
+    try {
+      supabase.realtime.connect();
+    } catch {
+      // Ignora si el socket ya está conectándose
+    }
+
     const channel = supabase
-      .channel(`room-events-${roomId}`)
+      .channel(`room-events-${roomId}-${reconnectTick}`)
       .on(
         'postgres_changes',
         {
@@ -165,14 +189,13 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
               return sortEvents([...withoutDup, inserted]);
             });
 
+            // Filtramos únicamente mutaciones originadas en este dispositivo (no por nombre)
+            // para no bloquear eventos de otro dispositivo con el mismo nombre de usuario.
             const matchedId = consumeLocalMutation(`INSERT_ID:${inserted.id}`);
             const matchedFp = consumeLocalMutation(
               `INSERT_FP:${buildInsertFingerprint(inserted)}`
             );
-            const isLocal =
-              matchedId ||
-              matchedFp ||
-              isSameMember(inserted.created_by, memberNameRef.current);
+            const isLocal = matchedId || matchedFp;
 
             if (!isLocal) {
               void showInstantLocalNotification(
@@ -194,11 +217,8 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
               )
             );
 
-            const matchedUpdate = consumeLocalMutation(`UPDATE:${updated.id}`);
-            const isLocal =
-              matchedUpdate ||
-              (Boolean(updated.updated_by) &&
-                isSameMember(updated.updated_by, memberNameRef.current));
+            // Filtramos únicamente mutaciones originadas en este dispositivo (no por nombre).
+            const isLocal = consumeLocalMutation(`UPDATE:${updated.id}`);
 
             if (!isLocal) {
               const author = updated.updated_by || updated.created_by;
@@ -237,27 +257,41 @@ export function useCalendarEvents(roomId: string | undefined, memberName: string
         }
       )
       .subscribe((status) => {
+        if (isCancelled) return;
         if (status === 'SUBSCRIBED') {
+          clearReconnectTimer();
           setRealtimeStatus('connected');
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
           setRealtimeStatus('disconnected');
+          scheduleReconnect();
         } else {
           setRealtimeStatus('connecting');
         }
       });
 
-    // Re-sync silently whenever the app returns from background
+    // Re-sincroniza y reconecta Realtime si el socket se cayó al volver de segundo plano
     const appStateSub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         fetchEvents(true);
+        if (realtimeStatusRef.current !== 'connected') {
+          try {
+            supabase.realtime.connect();
+          } catch {
+            // Ignora si el socket ya está conectándose
+          }
+          clearReconnectTimer();
+          setReconnectTick((n) => n + 1);
+        }
       }
     });
 
     return () => {
+      isCancelled = true;
+      clearReconnectTimer();
       appStateSub.remove();
-      supabase.removeChannel(channel);
+      void supabase.removeChannel(channel);
     };
-  }, [roomId, fetchEvents, consumeLocalMutation]);
+  }, [roomId, reconnectTick, fetchEvents, consumeLocalMutation]);
 
   const eventsByDate = useMemo(() => {
     const map: Record<string, CalendarEvent[]> = {};
