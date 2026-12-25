@@ -14,12 +14,6 @@ import { Redirect } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { hapticLightImpact, hapticSelection } from '@/lib/haptics';
-import { showAlert } from '@/lib/dialog';
-import {
-  getLastNotificationError,
-  getNotificationDiagnostics,
-  showInstantLocalNotification,
-} from '@/lib/notifications';
 import { COLORS, RADIUS, SHADOWS, SPACING } from '@/constants/theme';
 import { useSession } from '@/context/SessionContext';
 import { useCalendarEvents } from '@/hooks/useCalendarEvents';
@@ -55,7 +49,6 @@ export default function CalendarScreen() {
   const [formVisible, setFormVisible] = useState(false);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [settingsVisible, setSettingsVisible] = useState(false);
-  const [testingNotification, setTestingNotification] = useState(false);
 
   const {
     eventsByDate,
@@ -189,31 +182,6 @@ export default function CalendarScreen() {
     handleSelectDate(input.event_date);
   };
 
-  const handleTestNotification = async () => {
-    hapticSelection();
-    setTestingNotification(true);
-    try {
-      const id = await showInstantLocalNotification(
-        'Prueba',
-        'Las notificaciones funcionan en Android'
-      );
-      if (!id) {
-        const diag = await getNotificationDiagnostics();
-        const reason =
-          getLastNotificationError() ?? 'No se pudo enviar la notificación.';
-        showAlert(
-          'Error de notificación',
-          `${reason}\n\nPlataforma: ${diag.platform}\nPermiso: ${diag.status}\nPuede volver a pedir: ${diag.canAskAgain ?? 'desconocido'}\nCanal: ${diag.channelId}\nRealtime: ${realtimeStatus}`
-        );
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      showAlert('Error de notificación', msg);
-    } finally {
-      setTestingNotification(false);
-    }
-  };
-
   const agendaSection = (
     <View style={isDesktop ? styles.agendaColumn : styles.agendaStack}>
       {/* Banner de error si hay fallo de red */}
@@ -277,26 +245,6 @@ export default function CalendarScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
-      {/* Botón temporal bien visible para probar notificaciones */}
-      <View style={styles.testNotifBar}>
-        <Pressable
-          onPress={handleTestNotification}
-          disabled={testingNotification}
-          style={({ pressed }) => [
-            styles.testNotifButton,
-            pressed && styles.testNotifButtonPressed,
-            testingNotification && { opacity: 0.7 },
-          ]}
-          accessibilityRole="button"
-          accessibilityLabel="Probar notificación"
-        >
-          <Ionicons name="notifications-outline" size={18} color={COLORS.white} />
-          <Text style={styles.testNotifButtonText}>
-            {testingNotification ? 'Enviando prueba...' : 'Probar notificación'}
-          </Text>
-        </Pressable>
-      </View>
-
       {/* Cabecera superior */}
       <View style={[styles.topBar, isDesktop && styles.topBarDesktop]}>
         <View style={styles.topLeft}>
@@ -476,32 +424,6 @@ const styles = StyleSheet.create({
   },
   flex: {
     flex: 1,
-  },
-  testNotifBar: {
-    width: '100%',
-    maxWidth: 1040,
-    alignSelf: 'center',
-    paddingHorizontal: SPACING.xl,
-    paddingTop: SPACING.sm,
-  },
-  testNotifButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: SPACING.sm,
-    backgroundColor: COLORS.mediumBrown,
-    borderRadius: RADIUS.md,
-    paddingVertical: 11,
-    paddingHorizontal: SPACING.lg,
-    ...SHADOWS.soft,
-  },
-  testNotifButtonPressed: {
-    backgroundColor: COLORS.darkBrown,
-  },
-  testNotifButtonText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: COLORS.white,
   },
   topBar: {
     flexDirection: 'row',

@@ -25,7 +25,6 @@
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#FAF8F5"
       },
-      "edgeToEdgeEnabled": true,
       "permissions": [
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.USE_EXACT_ALARM",
@@ -60,7 +59,8 @@
           "enableRemoteNotifications": false,
           "enableBackgroundRemoteNotifications": false
         }
-      ]
+      ],
+      "expo-status-bar"
     ],
     "experiments": {
       "typedRoutes": true
