@@ -27,6 +27,13 @@ import {
   parseISODate,
   shiftISODate,
 } from '@/lib/date';
+import {
+  getWebNotificationPromptState,
+  requestWebNotificationPermissionFromUser,
+  showInstantLocalNotification,
+  syncEventReminders,
+  type WebNotificationPromptState,
+} from '@/lib/notifications';
 import type { CalendarEvent, CalendarEventInput } from '@/types/calendar';
 
 export default function CalendarScreen() {
@@ -49,8 +56,14 @@ export default function CalendarScreen() {
   const [formVisible, setFormVisible] = useState(false);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [settingsVisible, setSettingsVisible] = useState(false);
+  const [webNotifState, setWebNotifState] = useState<WebNotificationPromptState>(() =>
+    getWebNotificationPromptState()
+  );
+  const [webNotifDismissed, setWebNotifDismissed] = useState(false);
+  const [requestingWebNotif, setRequestingWebNotif] = useState(false);
 
   const {
+    events,
     eventsByDate,
     isLoading,
     isRefreshing,
@@ -107,6 +120,40 @@ export default function CalendarScreen() {
     setEditingEvent(ev);
     setFormVisible(true);
   }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const syncState = () => setWebNotifState(getWebNotificationPromptState());
+    const timerId = setTimeout(syncState, 800);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncState();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  const handleEnableWebNotifications = useCallback(async () => {
+    if (requestingWebNotif) return;
+    setRequestingWebNotif(true);
+    try {
+      const result = await requestWebNotificationPermissionFromUser();
+      setWebNotifState(getWebNotificationPromptState());
+      if (result === 'granted') {
+        void syncEventReminders(events);
+        void showInstantLocalNotification(
+          'Notificaciones activadas',
+          'Recibirás avisos de tus eventos compartidos en este dispositivo.'
+        );
+      }
+    } finally {
+      setRequestingWebNotif(false);
+    }
+  }, [events, requestingWebNotif]);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
@@ -345,6 +392,57 @@ export default function CalendarScreen() {
           />
         }
       >
+        {Platform.OS === 'web' && !webNotifDismissed && webNotifState !== 'hidden' ? (
+          <View style={styles.webNotifBanner}>
+            <Ionicons
+              name={
+                webNotifState === 'ios_install_hint'
+                  ? 'share-outline'
+                  : webNotifState === 'denied'
+                    ? 'notifications-off-outline'
+                    : 'notifications-outline'
+              }
+              size={18}
+              color={COLORS.mediumBrown}
+            />
+            <Text style={styles.webNotifText}>
+              {webNotifState === 'ios_install_hint'
+                ? 'En iPhone: pulsa Compartir → Añadir a pantalla de inicio para instalar la app y activar notificaciones.'
+                : webNotifState === 'denied'
+                  ? 'Notificaciones bloqueadas en este navegador. Puedes activarlas en los ajustes del sitio.'
+                  : 'Activa las notificaciones para recibir avisos y recordatorios.'}
+            </Text>
+            {webNotifState === 'prompt' ? (
+              <Pressable
+                onPress={handleEnableWebNotifications}
+                disabled={requestingWebNotif}
+                style={({ pressed }) => [
+                  styles.webNotifButton,
+                  pressed && styles.webNotifButtonPressed,
+                  requestingWebNotif && styles.webNotifButtonDisabled,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Activar notificaciones"
+              >
+                <Text style={styles.webNotifButtonText}>
+                  {requestingWebNotif ? 'Activando...' : 'Activar'}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => setWebNotifDismissed(true)}
+              style={({ pressed }) => [
+                styles.webNotifClose,
+                pressed && styles.pillPressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Cerrar aviso de notificaciones"
+            >
+              <Ionicons name="close-outline" size={18} color={COLORS.lightBrown} />
+            </Pressable>
+          </View>
+        ) : null}
+
         {isDesktop ? (
           <View style={styles.desktopGrid}>
             <View style={styles.calendarColumn}>
@@ -646,5 +744,48 @@ const styles = StyleSheet.create({
   fabPressed: {
     backgroundColor: COLORS.darkBrown,
     transform: [{ scale: 0.96 }],
+  },
+  webNotifBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.sand,
+    borderRadius: RADIUS.md,
+    paddingVertical: SPACING.sm,
+    paddingHorizontal: SPACING.md,
+    ...SHADOWS.soft,
+  },
+  webNotifText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    color: COLORS.darkBrown,
+    fontWeight: '500',
+  },
+  webNotifButton: {
+    backgroundColor: COLORS.mediumBrown,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: RADIUS.full,
+  },
+  webNotifButtonPressed: {
+    backgroundColor: COLORS.darkBrown,
+  },
+  webNotifButtonDisabled: {
+    opacity: 0.6,
+  },
+  webNotifButtonText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  webNotifClose: {
+    width: 26,
+    height: 26,
+    borderRadius: RADIUS.full,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

@@ -121,6 +121,127 @@ async function ensureAndroidChannel(): Promise<void> {
 
 // Temporizadores en memoria para recordatorios locales en PC (Electron) / Web
 const webReminders = new Map<string, WebReminderRecord>();
+let swRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null = null;
+let cachedSwRegistration: ServiceWorkerRegistration | null = null;
+
+export type WebNotificationPromptState =
+  | 'hidden'
+  | 'prompt'
+  | 'ios_install_hint'
+  | 'denied';
+
+function isIOSWeb(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+function isStandalonePWA(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const matchStandalone =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(display-mode: standalone)').matches;
+  const iosStandalone =
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return matchStandalone || iosStandalone;
+}
+
+function isServiceWorkerOriginAllowed(): boolean {
+  if (Platform.OS !== 'web') return false;
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (!('serviceWorker' in navigator)) return false;
+  const { protocol, hostname } = window.location;
+  return (
+    protocol === 'https:' ||
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1'
+  );
+}
+
+async function registerWebServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (!isServiceWorkerOriginAllowed()) return null;
+  if (cachedSwRegistration) return cachedSwRegistration;
+  if (swRegistrationPromise) return swRegistrationPromise;
+
+  swRegistrationPromise = (async () => {
+    try {
+      const existing = await navigator.serviceWorker.getRegistration('/');
+      if (existing) {
+        cachedSwRegistration = existing;
+        return existing;
+      }
+      const registration = await navigator.serviceWorker.register('/sw.js', {
+        scope: '/',
+      });
+      cachedSwRegistration = registration;
+      return registration;
+    } catch {
+      return null;
+    } finally {
+      swRegistrationPromise = null;
+    }
+  })();
+
+  return swRegistrationPromise;
+}
+
+async function getActiveWebServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (!isServiceWorkerOriginAllowed()) return null;
+  try {
+    const regPromise =
+      cachedSwRegistration?.active
+        ? Promise.resolve(cachedSwRegistration)
+        : navigator.serviceWorker.ready;
+    const timeoutPromise = new Promise<null>((resolve) => {
+      setTimeout(() => resolve(null), 1500);
+    });
+    const registration = await Promise.race([regPromise, timeoutPromise]);
+    if (registration) {
+      cachedSwRegistration = registration;
+      return registration;
+    }
+    return cachedSwRegistration ?? (await registerWebServiceWorker());
+  } catch {
+    return null;
+  }
+}
+
+export function getWebNotificationPromptState(): WebNotificationPromptState {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') {
+    return 'hidden';
+  }
+  if (isIOSWeb() && !isStandalonePWA()) {
+    return 'ios_install_hint';
+  }
+  if (!isWebNotificationSupported()) {
+    return 'hidden';
+  }
+  const perm = window.Notification.permission;
+  if (perm === 'granted') return 'hidden';
+  if (perm === 'denied') return 'denied';
+  return 'prompt';
+}
+
+export async function requestWebNotificationPermissionFromUser(): Promise<
+  NotificationPermission | 'unsupported'
+> {
+  if (!isWebNotificationSupported()) {
+    return 'unsupported';
+  }
+  try {
+    // Llamada directa sin await previo para conservar el gesto de usuario en iOS Safari
+    const result = await window.Notification.requestPermission();
+    if (result === 'granted') {
+      await registerWebServiceWorker();
+    }
+    return result;
+  } catch {
+    return window.Notification.permission;
+  }
+}
 
 function enqueue<T>(task: () => Promise<T>): Promise<T> {
   const next = operationQueue.then(task, task);
@@ -177,22 +298,41 @@ function scheduleLongTimeout(
   return setTimeout(onFire, delay);
 }
 
-function showWebNotification(
+async function showWebNotification(
   title: string,
   body: string,
   data?: Record<string, unknown>
-): string | null {
+): Promise<string | null> {
   if (!isWebNotificationSupported()) return null;
   if (window.Notification.permission !== 'granted') return null;
 
+  const tag =
+    typeof data?.eventId === 'string' && typeof data?.type === 'string'
+      ? `${data.type}:${data.eventId}`
+      : `notif:${Date.now()}`;
+
+  // Preferir Service Worker (obligatorio en iOS Safari PWA y más fiable en navegadores modernos)
+  const registration = await getActiveWebServiceWorkerRegistration();
+  if (registration && typeof registration.showNotification === 'function') {
+    try {
+      await registration.showNotification(title, {
+        body,
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
+        tag,
+        data: data ?? {},
+      });
+      return tag;
+    } catch {
+      // Continuar con fallback a Notification directa
+    }
+  }
+
+  // Fallback para Electron (app://calendario) o navegadores sin SW activo
   try {
-    const tag =
-      typeof data?.eventId === 'string' && typeof data?.type === 'string'
-        ? `${data.type}:${data.eventId}`
-        : `notif:${Date.now()}`;
     const notification = new window.Notification(title, {
       body,
-      icon: '/favicon.ico',
+      icon: '/icon-192.png',
       tag,
     });
     notification.onclick = () => {
@@ -370,6 +510,7 @@ export async function initNotifications(): Promise<boolean> {
 
   const run = async (): Promise<boolean> => {
     if (Platform.OS === 'web') {
+      void registerWebServiceWorker();
       if (!isWebNotificationSupported()) return false;
       try {
         if (window.Notification.permission === 'granted') return true;
@@ -437,7 +578,7 @@ function scheduleWebReminder(event: CalendarEvent): string | null {
     const timerId = scheduleLongTimeout(
       item.date.getTime(),
       () => {
-        showWebNotification(item.title, item.body, {
+        void showWebNotification(item.title, item.body, {
           eventId: event.id,
           eventDate: event.event_date,
           type: `reminder_${item.kind}`,
@@ -718,7 +859,7 @@ export async function showInstantLocalNotification(
         return null;
       }
     }
-    const id = showWebNotification(title, body, data);
+    const id = await showWebNotification(title, body, data);
     if (!id) {
       lastNotificationError = 'No se pudo mostrar la notificación nativa en web/PC.';
     }

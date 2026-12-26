@@ -36,6 +36,9 @@
       "output": "single",
       "name": "Calendario Compartido",
       "shortName": "Calendario",
+      "description": "Calendario compartido en tiempo real para organizar vuestros planes juntos.",
+      "lang": "es",
+      "display": "standalone",
       "favicon": "./assets/images/favicon.png",
       "backgroundColor": "#FAF8F5",
       "themeColor": "#6D4C41"
