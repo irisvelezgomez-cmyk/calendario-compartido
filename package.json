@@ -11,7 +11,6 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "build:web": "expo export -p web",
-    "build:pages": "node scripts/build-gh-pages.js",
     "desktop:dev": "npx expo export -p web && electron electron/main.js",
     "build:win": "npx expo export -p web && electron-builder --win --publish never",
     "prebuild:android": "expo prebuild --platform android --clean",
