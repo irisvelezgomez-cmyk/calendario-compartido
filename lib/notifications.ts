@@ -11,6 +11,13 @@ const ONE_HOUR_MS = 60 * 60 * 1000;
 const MIN_FUTURE_OFFSET_MS = 5 * 1000;
 const MAX_TIMEOUT_MS = 2_147_483_647; // Límite de 32 bits para setTimeout (~24,8 días)
 
+const WEB_BASE_PATH = (process.env.EXPO_PUBLIC_BASE_URL ?? '')
+  .trim()
+  .replace(/\/+$/, '');
+const WEB_SW_SCOPE = WEB_BASE_PATH ? `${WEB_BASE_PATH}/` : '/';
+const WEB_SW_URL = `${WEB_BASE_PATH}/sw.js`;
+const WEB_ICON_URL = `${WEB_BASE_PATH}/icon-192.png`;
+
 type ReminderKind = 'start' | 'before' | 'all_day';
 
 interface ScheduledItem {
@@ -168,13 +175,13 @@ async function registerWebServiceWorker(): Promise<ServiceWorkerRegistration | n
 
   swRegistrationPromise = (async () => {
     try {
-      const existing = await navigator.serviceWorker.getRegistration('/');
+      const existing = await navigator.serviceWorker.getRegistration(WEB_SW_SCOPE);
       if (existing) {
         cachedSwRegistration = existing;
         return existing;
       }
-      const registration = await navigator.serviceWorker.register('/sw.js', {
-        scope: '/',
+      const registration = await navigator.serviceWorker.register(WEB_SW_URL, {
+        scope: WEB_SW_SCOPE,
       });
       cachedSwRegistration = registration;
       return registration;
@@ -317,8 +324,8 @@ async function showWebNotification(
     try {
       await registration.showNotification(title, {
         body,
-        icon: '/icon-192.png',
-        badge: '/icon-192.png',
+        icon: WEB_ICON_URL,
+        badge: WEB_ICON_URL,
         tag,
         data: data ?? {},
       });
@@ -332,7 +339,7 @@ async function showWebNotification(
   try {
     const notification = new window.Notification(title, {
       body,
-      icon: '/icon-192.png',
+      icon: WEB_ICON_URL,
       tag,
     });
     notification.onclick = () => {

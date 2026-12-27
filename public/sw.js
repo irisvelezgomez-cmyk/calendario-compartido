@@ -11,7 +11,11 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
-  const targetUrl = typeof data.url === 'string' && data.url ? data.url : '/';
+  const scopeUrl = self.registration?.scope || '/';
+  const targetUrl =
+    typeof data.url === 'string' && data.url
+      ? new URL(data.url, scopeUrl).href
+      : scopeUrl;
 
   event.waitUntil(
     self.clients
@@ -31,9 +35,11 @@ self.addEventListener('notificationclick', (event) => {
 });
 
 self.addEventListener('push', (event) => {
+  const scopeUrl = self.registration?.scope || '/';
+  const iconUrl = new URL('icon-192.png', scopeUrl).href;
   let title = 'Calendario Compartido';
   let body = 'Tienes una actualización en tu calendario.';
-  let data = { url: '/' };
+  let data = { url: scopeUrl };
 
   if (event.data) {
     try {
@@ -45,7 +51,7 @@ self.addEventListener('push', (event) => {
         body = payload.body;
       }
       if (payload.data && typeof payload.data === 'object') {
-        data = { url: '/', ...payload.data };
+        data = { url: scopeUrl, ...payload.data };
       }
     } catch {
       const text = event.data.text();
@@ -58,8 +64,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
-      icon: '/icon-192.png',
-      badge: '/icon-192.png',
+      icon: iconUrl,
+      badge: iconUrl,
       data,
     })
   );
